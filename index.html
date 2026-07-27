@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
+<title>Daily Ledger</title>
+
+<!-- iOS "Add to Home Screen" app behavior -->
+<meta name="apple-mobile-web-app-capable" content="yes" />
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="apple-mobile-web-app-title" content="Daily Ledger" />
+<link rel="apple-touch-icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Crect width='180' height='180' fill='%232B2B26'/%3E%3Ctext x='50%25' y='58%25' font-size='90' text-anchor='middle' fill='%23F3EFE6' font-family='Georgia'%3E%E2%82%B9%3C/text%3E%3C/svg%3E" />
+
+<!-- SheetJS for Excel export -->
+<script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0;
+    background: #F3EFE6;
+    color: #2B2B26;
+    font-family: 'Courier New', ui-monospace, monospace;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body { padding: max(20px, env(safe-area-inset-top)) 14px 50px; }
+  .wrap { max-width: 560px; margin: 0 auto; }
+  h1 { font-size: 19px; margin: 0; text-transform: uppercase; letter-spacing: .02em; }
+  .header { display:flex; align-items:baseline; justify-content:space-between; border-bottom:2px solid #2B2B26; padding-bottom:10px; margin-bottom:18px; }
+  .muted { opacity:.6; font-size:11px; }
+  .kpis { display:flex; gap:10px; margin-bottom:22px; }
+  .kpi { flex:1; padding:12px 14px; border-radius:2px; }
+  .kpi.dark { background:#2B2B26; color:#F3EFE6; }
+  .kpi.light { background:#fff; border:1.5px solid #2B2B26; }
+  .kpi-label { font-size:10px; text-transform:uppercase; letter-spacing:.05em; opacity:.75; }
+  .kpi-value { font-size:20px; font-weight:700; margin-top:2px; }
+  .card { background:#fff; border:1.5px solid #2B2B26; border-radius:2px; padding:16px; margin-bottom:22px; }
+  .card-title { font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.05em; margin-bottom:10px; }
+  input, select, button { font-family:inherit; font-size:14px; }
+  .field { width:100%; padding:8px 10px; border:1px solid #C9C2B2; border-radius:2px; background:#FBF9F3; margin-bottom:8px; }
+  .row { display:flex; gap:8px; margin-bottom:8px; }
+  .btn { display:flex; align-items:center; justify-content:center; gap:6px; padding:10px; background:#2B2B26; color:#F3EFE6; border:none; border-radius:2px; font-weight:700; text-transform:uppercase; letter-spacing:.05em; cursor:pointer; width:100%; }
+  .btn.green { background:#3E8E7E; width:auto; padding:8px 12px; font-size:12px; }
+  .btn.disabled { background:#C9C2B2; cursor:not-allowed; }
+  .pill-row { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
+  .pill { padding:6px 10px; font-size:11px; font-weight:700; text-transform:uppercase; letter-spacing:.03em; border:1.5px solid #2B2B26; border-radius:2px; cursor:pointer; background:#fff; color:#2B2B26; }
+  .pill.active { background:#2B2B26; color:#F3EFE6; }
+  .err { color:#B85C38; font-size:12px; margin-bottom:8px; }
+  .catrow { display:flex; align-items:center; justify-content:space-between; padding:6px 0; border-bottom:1px dashed #D8D2C2; font-size:13px; }
+  .dot { width:10px; height:10px; border-radius:2px; display:inline-block; margin-right:8px; }
+  .entry { display:flex; align-items:center; justify-content:space-between; padding:8px 0; border-bottom:1px dashed #D8D2C2; font-size:13px; }
+  .entry .name { font-weight:600; }
+  .entry .sub { font-size:11px; opacity:.55; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; max-width:60vw; }
+  .footerbar { display:flex; align-items:center; justify-content:space-between; border-top:1px dashed #D8D2C2; padding-top:10px; }
+  .empty { text-align:center; padding:30px 10px; opacity:.5; font-size:13px; }
+  .del { background:none; border:none; opacity:.4; cursor:pointer; padding:4px; font-size:14px; }
+</style>
+</head>
+<body>
+<div class="wrap" id="app"></div>
+
+<script>
+const CATEGORIES = [
+  { name: "Food & Dining", color: "#B85C38" },
+  { name: "Groceries", color: "#7A8B69" },
+  { name: "Transport", color: "#4A6FA5" },
+  { name: "Bills & Utilities", color: "#9B5DE5" },
+  { name: "Shopping", color: "#D4A017" },
+  { name: "Health", color: "#C1666B" },
+  { name: "Entertainment", color: "#3E8E7E" },
+  { name: "Education", color: "#2F6690" },
+  { name: "Travel", color: "#E07A5F" },
+  { name: "Other", color: "#7A7A7A" },
+];
+const STORAGE_KEY = "daily_ledger_expenses";
+const VIEW_OPTIONS = [
+  { key: "all", label: "All Time" },
+  { key: "month", label: "Month" },
+  { key: "quarter", label: "Quarter" },
+  { key: "year", label: "Year" },
+  { key: "range", label: "Range" },
+];
+
+let expenses = JSON.parse(localStorage.getItem(STORAGE_KEY) || "[]");
+let state = {
+  amount: "", category: CATEGORIES[0].name, note: "", date: todayStr(),
+  error: "",
+  viewMode: "all",
+  selMonth: todayStr().slice(0,7),
+  selYear: new Date().getFullYear(),
+  selQuarter: Math.floor(new Date().getMonth()/3)+1,
+  rangeStart: todayStr().slice(0,8) + "01",
+  rangeEnd: todayStr(),
+};
+
+function todayStr(){ return new Date().toISOString().slice(0,10); }
+function formatINR(n){ return "₹" + Math.round(n||0).toLocaleString("en-IN"); }
+function monthLabel(ym){ const [y,m]=ym.split("-").map(Number); return new Date(y,m-1,1).toLocaleDateString("en-IN",{month:"short",year:"numeric"}); }
+function save(){ localStorage.setItem(STORAGE_KEY, JSON.stringify(expenses)); }
+function uid(){ return Date.now().toString(36)+Math.random().toString(36).slice(2,6); }
+
+function getPeriodRange(){
+  const v = state.viewMode;
+  if (v === "month"){
+    const [y,m] = state.selMonth.split("-").map(Number);
+    return { start:new Date(y,m-1,1), end:new Date(y,m,1), label: monthLabel(state.selMonth) };
+  }
+  if (v === "quarter"){
+    const sm = (state.selQuarter-1)*3;
+    return { start:new Date(state.selYear,sm,1), end:new Date(state.selYear,sm+3,1), label:`Q${state.selQuarter} ${state.selYear}` };
+  }
+  if (v === "year"){
+    return { start:new Date(state.selYear,0,1), end:new Date(state.selYear+1,0,1), label:`${state.selYear}` };
+  }
+  if (v === "range"){
+    const start = new Date(state.rangeStart);
+    const end = new Date(state.rangeEnd); end.setDate(end.getDate()+1);
+    return { start, end, label:`${state.rangeStart} to ${state.rangeEnd}` };
+  }
+  return { start:null, end:null, label:"All Time" };
+}
+
+function getFiltered(){
+  const {start,end} = getPeriodRange();
+  if (!start) return expenses;
+  return expenses.filter(e=>{ const d=new Date(e.date); return d>=start && d<end; });
+}
+
+function getYearsList(){
+  const set = new Set(expenses.map(e=>e.date.slice(0,4)));
+  set.add(String(new Date().getFullYear()));
+  return Array.from(set).sort();
+}
+
+function addExpense(){
+  const amt = parseFloat(state.amount);
+  if (!amt || amt <= 0){ state.error = "Enter a valid amount"; render(); return; }
+  state.error = "";
+  expenses.unshift({ id:uid(), amount:amt, category:state.category, note:state.note.trim(), date:state.date });
+  save();
+  state.amount = ""; state.note = "";
+  render();
+}
+function removeExpense(id){ expenses = expenses.filter(e=>e.id!==id); save(); render(); }
+
+function backupToFile(){
+  const dataStr = JSON.stringify(expenses, null, 2);
+  const blob = new Blob([dataStr], {type:"application/json"});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `daily-ledger-backup-${todayStr()}.json`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(()=>URL.revokeObjectURL(url), 1000);
+}
+
+function restoreFromFile(input){
+  const file = input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = function(e){
+    try{
+      const data = JSON.parse(e.target.result);
+      if (!Array.isArray(data)) throw new Error("bad format");
+      if (confirm(`Import ${data.length} entries? This will replace everything currently in the app.`)){
+        expenses = data;
+        save();
+        render();
+        alert("Restored successfully.");
+      }
+    } catch(err){
+      alert("Could not read that file — make sure it's a Daily Ledger backup (.json).");
+    }
+    input.value = "";
+  };
+  reader.readAsText(file);
+}
+
+function exportExcel(){
+  const filtered = getFiltered();
+  if (filtered.length === 0) return;
+  const {label} = getPeriodRange();
+  const total = filtered.reduce((s,e)=>s+e.amount,0);
+  const sorted = [...filtered].sort((a,b)=>a.date.localeCompare(b.date));
+
+  const wb = XLSX.utils.book_new();
+  const entriesData = [
+    ["Date","Category","Description","Amount (₹)"],
+    ...sorted.map(e=>[e.date,e.category,e.note,e.amount]),
+    [],
+    ["","","TOTAL",total],
+  ];
+  const ws1 = XLSX.utils.aoa_to_sheet(entriesData);
+  ws1["!cols"] = [{wch:14},{wch:20},{wch:34},{wch:14}];
+  XLSX.utils.book_append_sheet(wb, ws1, "Expenses");
+
+  const catTotals = {};
+  filtered.forEach(e=>{ catTotals[e.category] = (catTotals[e.category]||0) + e.amount; });
+  const summaryRows = Object.keys(catTotals).sort((a,b)=>catTotals[b]-catTotals[a])
+    .map(cat=>[cat, catTotals[cat], total ? ((catTotals[cat]/total)*100).toFixed(1)+"%" : "0%"]);
+  const ws2 = XLSX.utils.aoa_to_sheet([["Category","Total (₹)","% of Total"], ...summaryRows, ["GRAND TOTAL", total, "100%"]]);
+  ws2["!cols"] = [{wch:22},{wch:14},{wch:12}];
+  XLSX.utils.book_append_sheet(wb, ws2, "Category Summary");
+
+  const safe = label.replace(/[^a-zA-Z0-9]+/g,"_");
+  XLSX.writeFile(wb, `Expenses_${safe}.xlsx`);
+}
+
+// ---------- SVG pie chart ----------
+function pieSVG(data, total){
+  if (!data.length) return "";
+  const cx=90, cy=90, r=75, ir=42;
+  let angle = -Math.PI/2;
+  let paths = "";
+  data.forEach(d=>{
+    const frac = total ? d.value/total : 0;
+    const a2 = angle + frac*2*Math.PI;
+    const x1 = cx + r*Math.cos(angle), y1 = cy + r*Math.sin(angle);
+    const x2 = cx + r*Math.cos(a2), y2 = cy + r*Math.sin(a2);
+    const ix1 = cx + ir*Math.cos(angle), iy1 = cy + ir*Math.sin(angle);
+    const ix2 = cx + ir*Math.cos(a2), iy2 = cy + ir*Math.sin(a2);
+    const large = (a2-angle) > Math.PI ? 1 : 0;
+    paths += `<path d="M ${ix1} ${iy1} L ${x1} ${y1} A ${r} ${r} 0 ${large} 1 ${x2} ${y2} L ${ix2} ${iy2} A ${ir} ${ir} 0 ${large} 0 ${ix1} ${iy1} Z" fill="${d.color}" stroke="#F3EFE6" stroke-width="2"/>`;
+    angle = a2;
+  });
+  return `<svg width="180" height="180" viewBox="0 0 180 180">${paths}</svg>`;
+}
+
+function render(){
+  const filtered = getFiltered();
+  const {label} = getPeriodRange();
+  const periodTotal = filtered.reduce((s,e)=>s+e.amount,0);
+  const grandTotal = expenses.reduce((s,e)=>s+e.amount,0);
+  const ym = todayStr().slice(0,7);
+  const monthTotal = expenses.filter(e=>e.date.slice(0,7)===ym).reduce((s,e)=>s+e.amount,0);
+
+  const totalsByCat = {};
+  filtered.forEach(e=>{ totalsByCat[e.category] = (totalsByCat[e.category]||0) + e.amount; });
+  const pieData = CATEGORIES.filter(c=>totalsByCat[c.name]>0)
+    .map(c=>({name:c.name, value:totalsByCat[c.name], color:c.color}))
+    .sort((a,b)=>b.value-a.value);
+
+  const years = getYearsList();
+
+  let periodInputsHTML = "";
+  if (state.viewMode === "month"){
+    periodInputsHTML = `<input type="month" class="field" style="width:auto" value="${state.selMonth}" onchange="state.selMonth=this.value;render()" />`;
+  } else if (state.viewMode === "quarter"){
+    periodInputsHTML = `
+      <select class="field" style="width:auto" onchange="state.selQuarter=Number(this.value);render()">
+        ${[1,2,3,4].map(q=>`<option value="${q}" ${state.selQuarter===q?"selected":""}>Q${q}</option>`).join("")}
+      </select>
+      <select class="field" style="width:auto" onchange="state.selYear=Number(this.value);render()">
+        ${years.map(y=>`<option value="${y}" ${Number(y)===state.selYear?"selected":""}>${y}</option>`).join("")}
+      </select>`;
+  } else if (state.viewMode === "year"){
+    periodInputsHTML = `<select class="field" style="width:auto" onchange="state.selYear=Number(this.value);render()">
+        ${years.map(y=>`<option value="${y}" ${Number(y)===state.selYear?"selected":""}>${y}</option>`).join("")}
+      </select>`;
+  } else if (state.viewMode === "range"){
+    periodInputsHTML = `<input type="date" class="field" style="width:auto" value="${state.rangeStart}" onchange="state.rangeStart=this.value;render()" />
+      <span class="muted" style="align-self:center">to</span>
+      <input type="date" class="field" style="width:auto" value="${state.rangeEnd}" onchange="state.rangeEnd=this.value;render()" />`;
+  }
+
+  document.getElementById("app").innerHTML = `
+    <div class="header">
+      <h1>📒 Daily Ledger</h1>
+      <span class="muted">${new Date().toLocaleDateString("en-IN",{day:"2-digit",month:"short",year:"numeric"})}</span>
+    </div>
+
+    <div class="kpis">
+      <div class="kpi dark"><div class="kpi-label">This Month</div><div class="kpi-value">${formatINR(monthTotal)}</div></div>
+      <div class="kpi light"><div class="kpi-label">All Time</div><div class="kpi-value">${formatINR(grandTotal)}</div></div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Add Expense</div>
+      <div class="row">
+        <input class="field" style="flex:1" type="number" placeholder="Amount" value="${state.amount}" oninput="state.amount=this.value" />
+        <input class="field" style="width:150px" type="date" value="${state.date}" onchange="state.date=this.value" />
+      </div>
+      <select class="field" onchange="state.category=this.value">
+        ${CATEGORIES.map(c=>`<option value="${c.name}" ${c.name===state.category?"selected":""}>${c.name}</option>`).join("")}
+      </select>
+      <input class="field" type="text" placeholder="Note (optional)" value="${state.note}" oninput="state.note=this.value" />
+      ${state.error ? `<div class="err">${state.error}</div>` : ""}
+      <button class="btn" onclick="addExpense()">+ Add Entry</button>
+    </div>
+
+    <div class="card">
+      <div class="card-title">View & Export Period</div>
+      <div class="pill-row">
+        ${VIEW_OPTIONS.map(o=>`<div class="pill ${state.viewMode===o.key?"active":""}" onclick="state.viewMode='${o.key}';render()">${o.label}</div>`).join("")}
+      </div>
+      ${periodInputsHTML ? `<div class="row" style="flex-wrap:wrap">${periodInputsHTML}</div>` : ""}
+      <div class="footerbar">
+        <div style="font-size:13px"><span class="muted">${label}: </span><b>${formatINR(periodTotal)}</b> <span class="muted">(${filtered.length} entries)</span></div>
+        <button class="btn green ${filtered.length===0?"disabled":""}" ${filtered.length===0?"disabled":""} onclick="exportExcel()">⬇ Export .xlsx</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card-title">Backup & Restore</div>
+      <div class="muted" style="margin-bottom:10px">Save a copy of your data to Files/iCloud Drive, or restore from a previous backup. Do this occasionally so you never lose data.</div>
+      <div class="row" style="flex-wrap:wrap">
+        <button class="btn green" style="flex:1;min-width:140px" onclick="backupToFile()">⬇ Backup to Files</button>
+        <label class="btn" style="flex:1;min-width:140px;background:#4A6FA5;margin:0;display:flex;align-items:center;justify-content:center;cursor:pointer">
+          ⬆ Restore from Backup
+          <input type="file" accept="application/json,.json" style="display:none" onchange="restoreFromFile(this)" />
+        </label>
+      </div>
+    </div>
+
+    ${pieData.length ? `
+    <div class="card">
+      <div class="card-title">By Category — ${label}</div>
+      <div style="display:flex;justify-content:center;margin-bottom:10px">${pieSVG(pieData, periodTotal)}</div>
+      ${pieData.map(c=>`
+        <div class="catrow">
+          <div><span class="dot" style="background:${c.color}"></span>${c.name}</div>
+          <div><span class="muted">${periodTotal?((c.value/periodTotal)*100).toFixed(1):0}%</span>&nbsp;&nbsp;<b>${formatINR(c.value)}</b></div>
+        </div>`).join("")}
+    </div>` : `<div class="empty">No expenses in this period.</div>`}
+
+    ${expenses.length ? `
+    <div class="card">
+      <div class="card-title">Recent Entries</div>
+      ${expenses.slice(0,30).map(e=>{
+        const cat = CATEGORIES.find(c=>c.name===e.category);
+        return `<div class="entry">
+          <div style="display:flex;align-items:center;gap:8px;min-width:0">
+            <span class="dot" style="background:${cat?cat.color:'#999'};border-radius:50%"></span>
+            <div style="min-width:0">
+              <div class="name">${e.category}</div>
+              <div class="sub">${e.date}${e.note?" · "+e.note:""}</div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:10px">
+            <b>${formatINR(e.amount)}</b>
+            <button class="del" onclick="removeExpense('${e.id}')">🗑</button>
+          </div>
+        </div>`;
+      }).join("")}
+    </div>` : ""}
+  `;
+}
+
+render();
+</script>
+</body>
+</html>
